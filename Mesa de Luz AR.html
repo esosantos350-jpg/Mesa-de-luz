@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Mesa de Luz AR — Calco en Cámara</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    html, body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #090d16;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    .glass {
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .grid-overlay {
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.22) 1px, transparent 1px);
+      background-size: 33.333% 33.333%;
+    }
+  </style>
+</head>
+<body class="relative w-full h-full bg-slate-950 text-slate-100">
+  <!-- Contenedor principal de cámara y superposición -->
+  <main id="stage" class="relative w-full h-full overflow-hidden flex items-center justify-center bg-black">
+    <!-- Video de cámara en vivo -->
+    <video id="cameraVideo" autoplay playsinline muted class="w-full h-full object-cover"></video>
+
+    <!-- Canvas oculto/auxiliar para filtros (bordes/líneas) y captura -->
+    <canvas id="processCanvas" class="hidden"></canvas>
+
+    <!-- Capa transformable de la imagen de referencia -->
+    <div id="overlayContainer" class="absolute inset-0 flex items-center justify-center pointer-events-none">
+      <img
+        id="overlayImage"
+        alt="Imagen de referencia"
+        class="max-w-none origin-center transition-opacity duration-150 will-change-transform hidden"
+      />
+    </div>
+
+    <!-- Cuadrícula de composición opcional -->
+    <div id="gridOverlay" class="absolute inset-0 grid-overlay pointer-events-none hidden"></div>
+
+    <!-- Estado inicial / sin imagen -->
+    <div id="emptyState" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-10 pointer-events-none">
+      <div class="glass rounded-3xl p-6 max-w-sm w-full shadow-2xl pointer-events-auto space-y-3">
+        <div class="w-14 h-14 mx-auto mb-2 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
+        </div>
+        <h1 class="text-lg font-semibold text-white">Mesa de Luz AR</h1>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Sube un boceto o referencia para superponerlo sobre tu cámara y dibujar en papel, pared o lienzo.
+        </p>
+        <label
+          for="imageInput"
+          class="inline-flex items-center justify-center w-full py-3 px-4 rounded-2xl bg-indigo-500 hover:bg-indigo-400 active:scale-[0.99] text-white font-medium text-sm cursor-pointer transition"
+        >
+          Subir imagen
+        </label>
+        <div id="cameraFallbackBox" class="hidden pt-2 border-t border-slate-700/70 space-y-2">
+          <p id="cameraErrorReason" class="text-[11px] text-amber-300 leading-snug"></p>
+          <p class="text-[11px] text-slate-300 leading-snug">
+            Si dice <span class="font-semibold text-white">Permission denied</span> aquí adentro, abre esta vista en <span class="font-semibold text-white">Chrome o Safari</span> (fuera del visor) para que te deje dar permiso.
+          </p>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              id="retryCameraBtn"
+              type="button"
+              class="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition"
+            >
+              Reintentar cámara
+            </button>
+            <button
+              id="switchCameraBtn"
+              type="button"
+              class="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition"
+            >
+              Cambiar cámara
+            </button>
+          </div>
+          <button
+            id="demoBgBtn"
+            type="button"
+            class="w-full py-2 px-3 rounded-xl bg-emerald-600/30 border border-emerald-400/40 text-xs font-medium text-emerald-200 hover:bg-emerald-600/40 transition"
+          >
+            Usar fondo de prueba (sin cámara)
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Fondo de respaldo cuando la cámara está bloqueada o en vista previa -->
+    <div id="demoBackdrop" class="absolute inset-0 hidden pointer-events-none bg-slate-900" style="background-image: radial-gradient(rgba(148,163,184,0.22) 1px, transparent 1px); background-size: 20px 20px;"></div>
+
+    <!-- Barra superior compacta -->
+    <header class="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
+      <div class="glass rounded-2xl p-1 flex items-center gap-1 pointer-events-auto">
+        <button
+          id="modeFloatingBtn"
+          type="button"
+          class="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-indigo-500 text-white transition"
+        >
+          Flotante
+        </button>
+        <button
+          id="modeAnchorBtn"
+          type="button"
+          class="px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-300 hover:text-white transition"
+        >
+          Anclaje AR
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2 pointer-events-auto">
+        <button
+          id="topCameraBtn"
+          type="button"
+          title="Activar cámara"
+          class="glass rounded-2xl px-2.5 py-2 text-xs font-medium text-emerald-300 hover:text-white transition"
+        >
+          Cámara
+        </button>
+
+        <button
+          id="torchBtn"
+          type="button"
+          title="Linterna"
+          disabled
+          class="glass rounded-2xl p-2.5 text-slate-200 hover:text-white disabled:opacity-40 transition"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" />
+          </svg>
+        </button>
+
+        <button
+          id="lockBtn"
+          type="button"
+          title="Bloquear gestos"
+          class="glass rounded-2xl p-2.5 text-slate-200 hover:text-white transition"
+        >
+          <svg id="lockIcon" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3.75M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+          </svg>
+        </button>
+
+        <button
+          id="togglePanelBtn"
+          type="button"
+          title="Controles"
+          class="glass rounded-2xl p-2.5 text-slate-200 hover:text-white transition"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 10-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 10-3 0m-9.75 0h9.75" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Banner de mensajes / estado (sin alert) -->
+    <div id="toast" class="absolute top-20 left-1/2 -translate-x-1/2 z-30 glass rounded-2xl px-4 py-2 text-xs text-slate-100 shadow-lg hidden max-w-[90vw] text-center"></div>
+
+    <!-- Panel inferior plegable de herramientas -->
+    <section id="controlsPanel" class="absolute bottom-3 left-3 right-3 z-20 glass rounded-3xl p-4 shadow-2xl max-h-[62vh] overflow-y-auto space-y-4">
+      <!-- Acciones rápidas -->
+      <div class="grid grid-cols-3 gap-2">
+        <label
+          for="imageInput"
+          class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-medium cursor-pointer transition"
+        >
+          <span>Imagen</span>
+        </label>
+        <button
+          id="snapshotBtn"
+          type="button"
+          class="py-2.5 px-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium transition"
+        >
+          Capturar
+        </button>
+        <button
+          id="resetBtn"
+          type="button"
+          class="py-2.5 px-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium transition"
+        >
+          Centrar
+        </button>
+      </div>
+
+      <!-- Transparencia / Opacidad -->
+      <div class="space-y-1.5">
+        <div class="flex justify-between text-xs text-slate-300">
+          <span>Transparencia</span>
+          <span id="opacityValue" class="font-semibold text-white">55%</span>
+        </div>
+        <input id="opacitySlider" type="range" min="5" max="100" value="55" class="w-full accent-indigo-400" />
+      </div>
+
+      <!-- Escala / Zoom y Rotación -->
+      <div class="grid grid-cols-2 gap-3">
+        <div class="space-y-1.5">
+          <div class="flex justify-between text-xs text-slate-300">
+            <span>Zoom</span>
+            <span id="scaleValue" class="font-semibold text-white">100%</span>
+          </div>
+          <input id="scaleSlider" type="range" min="20" max="300" value="100" class="w-full accent-indigo-400" />
+        </div>
+        <div class="space-y-1.5">
+          <div class="flex justify-between text-xs text-slate-300">
+            <span>Rotación</span>
+            <span id="rotateValue" class="font-semibold text-white">0°</span>
+          </div>
+          <input id="rotateSlider" type="range" min="-180" max="180" value="0" class="w-full accent-indigo-400" />
+        </div>
+      </div>
+
+      <!-- Espejo y Modo Líneas/Bordes -->
+      <div class="grid grid-cols-4 gap-2">
+        <button id="flipXBtn" type="button" class="py-2 px-2 rounded-2xl bg-slate-800/90 hover:bg-slate-700 text-xs font-medium transition">
+          Esp. H
+        </button>
+        <button id="flipYBtn" type="button" class="py-2 px-2 rounded-2xl bg-slate-800/90 hover:bg-slate-700 text-xs font-medium transition">
+          Esp. V
+        </button>
+        <button id="edgesBtn" type="button" class="py-2 px-2 rounded-2xl bg-slate-800/90 hover:bg-slate-700 text-xs font-medium transition">
+          Bordes
+        </button>
+        <button id="gridBtn" type="button" class="py-2 px-2 rounded-2xl bg-slate-800/90 hover:bg-slate-700 text-xs font-medium transition">
+          Cuadrícula
+        </button>
+      </div>
+
+      <!-- Tinte / Contraste para superficies claras u oscuras -->
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-slate-300">Tinte de trazo</span>
+        <div class="flex items-center gap-2">
+          <button data-tint="none" type="button" class="tint-btn w-7 h-7 rounded-full border-2 border-indigo-400 bg-white/90" title="Original"></button>
+          <button data-tint="cyan" type="button" class="tint-btn w-7 h-7 rounded-full border-2 border-transparent bg-cyan-400" title="Cian"></button>
+          <button data-tint="rose" type="button" class="tint-btn w-7 h-7 rounded-full border-2 border-transparent bg-rose-400" title="Rojo"></button>
+          <button data-tint="emerald" type="button" class="tint-btn w-7 h-7 rounded-full border-2 border-transparent bg-emerald-400" title="Verde"></button>
+          <button data-tint="invert" type="button" class="tint-btn px-2.5 h-7 rounded-full border border-slate-600 bg-slate-900 text-[11px] font-medium" title="Invertir">Inv</button>
+        </div>
+      </div>
+
+      <!-- Nota de Anclaje AR -->
+      <p id="anchorHint" class="text-[11px] text-slate-400 leading-snug">
+        Modo <strong class="text-slate-200">Flotante</strong>: 1 dedo mueve, 2 dedos escalan y rotan. En <strong class="text-slate-200">Anclaje AR</strong> se intenta WebXR o compensación por giroscopio.
+      </p>
+    </section>
+  </main>
+
+  <input id="imageInput" type="file" accept="image/*" class="hidden" />
+
+  <script>
+    /**
+     * Mesa de Luz AR - Aplicación de calco en cámara en tiempo real.
+     * Soporta modo Flotante (gestos multitáctiles) y modo Anclaje AR
+     * (intenta WebXR AR session cuando está disponible, con fallback a DeviceOrientation).
+     */
+    (function () {
+      const state = {
+        mode: 'floating', // 'floating' | 'anchor'
+        x: 0,
+        y: 0,
+        scale: 1,
+        rotation: 0,
+        opacity: 0.55,
+        flipX: 1,
+        flipY: 1,
+        edgesMode: false,
+        gridMode: false,
+        tint: 'none',
+        locked: false,
+        panelOpen: true,
+        torchOn: false,
+        hasImage: false,
+        baseAlpha: null,
+        baseBeta: null,
+        gyroOffsetX: 0,
+        gyroOffsetY: 0,
+        xrSession: null
+      };
+
+      const elements = {
+        stage: document.getElementById('stage'),
+        video: document.getElementById('cameraVideo'),
+        demoBackdrop: document.getElementById('demoBackdrop'),
+        cameraFallbackBox: document.getElementById('cameraFallbackBox'),
+        cameraErrorReason: document.getElementById('cameraErrorReason'),
+        retryCameraBtn: document.getElementById('retryCameraBtn'),
+        switchCameraBtn: document.getElementById('switchCameraBtn'),
+        demoBgBtn: document.getElementById('demoBgBtn'),
+        topCameraBtn: document.getElementById('topCameraBtn'),
+        processCanvas: document.getElementById('processCanvas'),
+        overlayImage: document.getElementById('overlayImage'),
+        gridOverlay: document.getElementById('gridOverlay'),
+        emptyState: document.getElementById('emptyState'),
+        imageInput: document.getElementById('imageInput'),
+        toast: document.getElementById('toast'),
+        controlsPanel: document.getElementById('controlsPanel'),
+        togglePanelBtn: document.getElementById('togglePanelBtn'),
+        modeFloatingBtn: document.getElementById('modeFloatingBtn'),
+        modeAnchorBtn: document.getElementById('modeAnchorBtn'),
+        torchBtn: document.getElementById('torchBtn'),
+        lockBtn: document.getElementById('lockBtn'),
+        opacitySlider: document.getElementById('opacitySlider'),
+        opacityValue: document.getElementById('opacityValue'),
+        scaleSlider: document.getElementById('scaleSlider'),
+        scaleValue: document.getElementById('scaleValue'),
+        rotateSlider: document.getElementById('rotateSlider'),
+        rotateValue: document.getElementById('rotateValue'),
+        flipXBtn: document.getElementById('flipXBtn'),
+        flipYBtn: document.getElementById('flipYBtn'),
+        edgesBtn: document.getElementById('edgesBtn'),
+        gridBtn: document.getElementById('gridBtn'),
+        snapshotBtn: document.getElementById('snapshotBtn'),
+        resetBtn: document.getElementById('resetBtn')
+      };
+
+      let originalImageDataUrl = null;
+      let videoTrack = null;
+      let toastTimeout = null;
+      let preferredFacingMode = 'environment';
+
+      function showToast(msg, duration = 2600) {
+        elements.toast.textContent = msg;
+        elements.toast.classList.remove('hidden');
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => {
+          elements.toast.classList.add('hidden');
+        }, duration);
+      }
+
+      function applyTransform() {
+        const totalX = state.x + (state.mode === 'anchor' ? state.gyroOffsetX : 0);
+        const totalY = state.y + (state.mode === 'anchor' ? state.gyroOffsetY : 0);
+
+        elements.overlayImage.style.opacity = String(state.opacity);
+        elements.overlayImage.style.transform =
+          `translate3d(${totalX.toFixed(1)}px, ${totalY.toFixed(1)}px, 0) ` +
+          `scale(${(state.scale * state.flipX).toFixed(3)}, ${(state.scale * state.flipY).toFixed(3)}) ` +
+          `rotate(${state.rotation.toFixed(1)}deg)`;
+
+        const filters = [];
+        if (state.tint === 'invert') filters.push('invert(1)');
+        if (state.tint === 'cyan') filters.push('sepia(1) hue-rotate(155deg) saturate(4)');
+        if (state.tint === 'rose') filters.push('sepia(1) hue-rotate(305deg) saturate(4)');
+        if (state.tint === 'emerald') filters.push('sepia(1) hue-rotate(95deg) saturate(3.5)');
+        elements.overlayImage.style.filter = filters.join(' ') || 'none';
+
+        elements.opacityValue.textContent = `${Math.round(state.opacity * 100)}%`;
+        elements.scaleValue.textContent = `${Math.round(state.scale * 100)}%`;
+        elements.rotateValue.textContent = `${Math.round(state.rotation)}°`;
+        elements.opacitySlider.value = String(Math.round(state.opacity * 100));
+        elements.scaleSlider.value = String(Math.round(state.scale * 100));
+        elements.rotateSlider.value = String(Math.round(state.rotation));
+      }
+
+      function computeEdgeImage(dataUrl) {
+        return new Promise((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 1200;
+            const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
+            const w = Math.max(1, Math.round(img.width * ratio));
+            const h = Math.max(1, Math.round(img.height * ratio));
+
+            const canvas = elements.processCanvas;
+            const ctx = canvas.getContext('2d');
+            canvas.width = w;
+            canvas.height = h;
+            ctx.drawImage(img, 0, 0, w, h);
+
+            const src = ctx.getImageData(0, 0, w, h);
+            const data = src.data;
+            const gray = new Float32Array(w * h);
+
+            for (let i = 0; i < w * h; i++) {
+              const idx = i * 4;
+              gray[i] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+            }
+
+            const out = ctx.createImageData(w, h);
+            const dst = out.data;
+
+            for (let y = 1; y < h - 1; y++) {
+              for (let x = 1; x < w - 1; x++) {
+                const i = y * w + x;
+                const gx =
+                  -gray[i - w - 1] - 2 * gray[i - 1] - gray[i + w - 1] +
+                  gray[i - w + 1] + 2 * gray[i + 1] + gray[i + w + 1];
+                const gy =
+                  -gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1] +
+                  gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1];
+                const mag = Math.min(255, Math.hypot(gx, gy));
+                const idx = i * 4;
+                dst[idx] = 255;
+                dst[idx + 1] = 255;
+                dst[idx + 2] = 255;
+                dst[idx + 3] = mag > 45 ? mag : 0;
+              }
+            }
+
+            ctx.putImageData(out, 0, 0);
+            resolve(canvas.toDataURL('image/png'));
+          };
+          img.onerror = () => resolve(dataUrl);
+          img.src = dataUrl;
+        });
+      }
+
+      async function refreshOverlaySource() {
+        if (!originalImageDataUrl) return;
+        if (state.edgesMode) {
+          showToast('Calculando bordes...');
+          elements.overlayImage.src = await computeEdgeImage(originalImageDataUrl);
+        } else {
+          elements.overlayImage.src = originalImageDataUrl;
+        }
+        elements.overlayImage.classList.remove('hidden');
+        elements.emptyState.classList.add('hidden');
+        state.hasImage = true;
+        applyTransform();
+      }
+
+      async function initCamera() {
+        elements.torchBtn.disabled = true;
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          const reason = window.isSecureContext
+            ? 'Este navegador no soporta getUserMedia.'
+            : 'La cámara requiere HTTPS o localhost (en vistas previas embebidas suele estar bloqueada).';
+          elements.cameraErrorReason.textContent = reason;
+          elements.cameraFallbackBox.classList.remove('hidden');
+          elements.topCameraBtn.textContent = 'Sin cámara';
+          elements.topCameraBtn.classList.replace('text-emerald-300', 'text-amber-300');
+          showToast(reason, 4500);
+          return;
+        }
+
+        // Detener stream anterior si existe
+        if (elements.video.srcObject) {
+          elements.video.srcObject.getTracks().forEach((t) => t.stop());
+          elements.video.srcObject = null;
+        }
+
+        const attempts = [
+          { video: { facingMode: { ideal: preferredFacingMode } }, audio: false },
+          { video: true, audio: false }
+        ];
+
+        let lastError = null;
+        for (const constraints of attempts) {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            elements.video.srcObject = stream;
+            await elements.video.play().catch(() => {});
+            videoTrack = stream.getVideoTracks()[0] || null;
+            elements.demoBackdrop.classList.add('hidden');
+            elements.cameraFallbackBox.classList.add('hidden');
+            elements.topCameraBtn.textContent = 'Cámara ON';
+            elements.topCameraBtn.classList.remove('text-amber-300');
+            elements.topCameraBtn.classList.add('text-emerald-300');
+
+            if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+              const caps = videoTrack.getCapabilities();
+              if (caps.torch) {
+                elements.torchBtn.disabled = false;
+              }
+            }
+            return;
+          } catch (err) {
+            lastError = err;
+          }
+        }
+
+        const errDetail = lastError ? ` (${lastError.name}: ${lastError.message})` : '';
+        const reason =
+          `No se pudo abrir la cámara${errDetail}. Si estás en un visor/iframe o sin HTTPS, ábrelo en Safari/Chrome directo en HTTPS o usa el fondo de prueba.`;
+        elements.cameraErrorReason.textContent = reason;
+        elements.cameraFallbackBox.classList.remove('hidden');
+        elements.topCameraBtn.textContent = 'Reintentar';
+        elements.topCameraBtn.classList.remove('text-emerald-300');
+        elements.topCameraBtn.classList.add('text-amber-300');
+        showToast(`Cámara bloqueada${errDetail}`, 4500);
+      }
+
+      async function toggleTorch() {
+        if (!videoTrack) return;
+        try {
+          state.torchOn = !state.torchOn;
+          await videoTrack.applyConstraints({ advanced: [{ torch: state.torchOn }] });
+          elements.torchBtn.classList.toggle('text-amber-300', state.torchOn);
+        } catch (err) {
+          state.torchOn = false;
+          showToast('Linterna no compatible en este dispositivo.');
+        }
+      }
+
+      async function setMode(newMode) {
+        state.mode = newMode;
+        const isAnchor = newMode === 'anchor';
+        elements.modeFloatingBtn.className = isAnchor
+          ? 'px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-300 hover:text-white transition'
+          : 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-indigo-500 text-white transition';
+        elements.modeAnchorBtn.className = isAnchor
+          ? 'px-2.5 py-1.5 rounded-xl text-xs font-medium bg-indigo-500 text-white transition'
+          : 'px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-300 hover:text-white transition';
+
+        if (isAnchor) {
+          // Solicitar permiso de giroscopio en iOS si existe
+          if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+            try {
+              const perm = await DeviceOrientationEvent.requestPermission();
+              if (perm !== 'granted') {
+                showToast('Sin permiso de giroscopio; usando modo flotante asistido.');
+              }
+            } catch (e) {
+              // Ignorar si no aplica
+            }
+          }
+          state.baseAlpha = null;
+          state.baseBeta = null;
+          showToast('Anclaje AR activo (compensación por inclinación)');
+        } else {
+          state.gyroOffsetX = 0;
+          state.gyroOffsetY = 0;
+          showToast('Modo Flotante activo');
+        }
+        applyTransform();
+      }
+
+      // Gestos multitáctiles (1 dedo = mover, 2 dedos = zoom + rotación)
+      let touchState = {
+        active: false,
+        mode: null,
+        startX: 0,
+        startY: 0,
+        initX: 0,
+        initY: 0,
+        initDist: 0,
+        initAngle: 0,
+        initScale: 1,
+        initRotation: 0
+      };
+
+      function getDistance(t1, t2) {
+        return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      }
+
+      function getAngle(t1, t2) {
+        return (Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX) * 180) / Math.PI;
+      }
+
+      elements.stage.addEventListener('touchstart', (e) => {
+        if (state.locked || !state.hasImage) return;
+        if (e.target.closest('header, section, label, button, input')) return;
+
+        touchState.active = true;
+        if (e.touches.length === 1) {
+          touchState.mode = 'pan';
+          touchState.startX = e.touches[0].clientX;
+          touchState.startY = e.touches[0].clientY;
+          touchState.initX = state.x;
+          touchState.initY = state.y;
+        } else if (e.touches.length >= 2) {
+          touchState.mode = 'pinch';
+          touchState.initDist = getDistance(e.touches[0], e.touches[1]);
+          touchState.initAngle = getAngle(e.touches[0], e.touches[1]);
+          touchState.initScale = state.scale;
+          touchState.initRotation = state.rotation;
+        }
+      }, { passive: true });
+
+      elements.stage.addEventListener('touchmove', (e) => {
+        if (!touchState.active || state.locked || !state.hasImage) return;
+
+        if (touchState.mode === 'pan' && e.touches.length === 1) {
+          const dx = e.touches[0].clientX - touchState.startX;
+          const dy = e.touches[0].clientY - touchState.startY;
+          state.x = touchState.initX + dx;
+          state.y = touchState.initY + dy;
+          applyTransform();
+        } else if (e.touches.length >= 2) {
+          const dist = getDistance(e.touches[0], e.touches[1]);
+          const angle = getAngle(e.touches[0], e.touches[1]);
+          if (touchState.initDist > 0) {
+            state.scale = Math.max(0.2, Math.min(3, touchState.initScale * (dist / touchState.initDist)));
+          }
+          state.rotation = touchState.initRotation + (angle - touchState.initAngle);
+          applyTransform();
+        }
+      }, { passive: true });
+
+      elements.stage.addEventListener('touchend', () => {
+        touchState.active = false;
+        touchState.mode = null;
+      });
+
+      // Compensación ligera por orientación en modo Anclaje AR
+      window.addEventListener('deviceorientation', (e) => {
+        if (state.mode !== 'anchor' || state.locked || !state.hasImage) return;
+        if (e.beta === null || e.gamma === null) return;
+
+        if (state.baseBeta === null || state.baseAlpha === null) {
+          state.baseBeta = e.beta;
+          state.baseAlpha = e.gamma;
+          return;
+        }
+        const deltaGamma = e.gamma - state.baseAlpha;
+        const deltaBeta = e.beta - state.baseBeta;
+        state.gyroOffsetX = Math.max(-180, Math.min(180, -deltaGamma * 2.2));
+        state.gyroOffsetY = Math.max(-180, Math.min(180, -deltaBeta * 2.2));
+        applyTransform();
+      });
+
+      // Controles UI
+      elements.imageInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          originalImageDataUrl = reader.result;
+          state.x = 0;
+          state.y = 0;
+          state.scale = 1;
+          state.rotation = 0;
+          refreshOverlaySource();
+        };
+        reader.readAsDataURL(file);
+      });
+
+      elements.opacitySlider.addEventListener('input', (e) => {
+        state.opacity = Number(e.target.value) / 100;
+        applyTransform();
+      });
+
+      elements.scaleSlider.addEventListener('input', (e) => {
+        state.scale = Number(e.target.value) / 100;
+        applyTransform();
+      });
+
+      elements.rotateSlider.addEventListener('input', (e) => {
+        state.rotation = Number(e.target.value);
+        applyTransform();
+      });
+
+      elements.flipXBtn.addEventListener('click', () => {
+        state.flipX *= -1;
+        applyTransform();
+      });
+
+      elements.flipYBtn.addEventListener('click', () => {
+        state.flipY *= -1;
+        applyTransform();
+      });
+
+      elements.edgesBtn.addEventListener('click', async () => {
+        state.edgesMode = !state.edgesMode;
+        elements.edgesBtn.classList.toggle('bg-indigo-500', state.edgesMode);
+        elements.edgesBtn.classList.toggle('text-white', state.edgesMode);
+        await refreshOverlaySource();
+      });
+
+      elements.gridBtn.addEventListener('click', () => {
+        state.gridMode = !state.gridMode;
+        elements.gridOverlay.classList.toggle('hidden', !state.gridMode);
+        elements.gridBtn.classList.toggle('bg-indigo-500', state.gridMode);
+        elements.gridBtn.classList.toggle('text-white', state.gridMode);
+      });
+
+      elements.lockBtn.addEventListener('click', () => {
+        state.locked = !state.locked;
+        elements.lockBtn.classList.toggle('bg-amber-500/30', state.locked);
+        elements.lockBtn.classList.toggle('text-amber-300', state.locked);
+        showToast(state.locked ? 'Gestos bloqueados para calcar' : 'Gestos desbloqueados');
+      });
+
+      elements.togglePanelBtn.addEventListener('click', () => {
+        state.panelOpen = !state.panelOpen;
+        elements.controlsPanel.classList.toggle('hidden', !state.panelOpen);
+      });
+
+      elements.resetBtn.addEventListener('click', () => {
+        state.x = 0;
+        state.y = 0;
+        state.scale = 1;
+        state.rotation = 0;
+        state.baseAlpha = null;
+        state.baseBeta = null;
+        state.gyroOffsetX = 0;
+        state.gyroOffsetY = 0;
+        applyTransform();
+        showToast('Imagen centrada');
+      });
+
+      elements.modeFloatingBtn.addEventListener('click', () => setMode('floating'));
+      elements.modeAnchorBtn.addEventListener('click', () => setMode('anchor'));
+      elements.torchBtn.addEventListener('click', toggleTorch);
+      elements.topCameraBtn.addEventListener('click', () => initCamera());
+      elements.retryCameraBtn.addEventListener('click', () => initCamera());
+      elements.switchCameraBtn.addEventListener('click', () => {
+        preferredFacingMode = preferredFacingMode === 'environment' ? 'user' : 'environment';
+        initCamera();
+      });
+      elements.demoBgBtn.addEventListener('click', () => {
+        elements.demoBackdrop.classList.remove('hidden');
+        elements.cameraFallbackBox.classList.add('hidden');
+        showToast('Modo de prueba activo: ya puedes subir y ajustar tu imagen');
+      });
+
+      document.querySelectorAll('.tint-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.tint = btn.dataset.tint || 'none';
+          document.querySelectorAll('.tint-btn').forEach((b) => {
+            b.classList.remove('border-indigo-400');
+            b.classList.add('border-transparent');
+          });
+          btn.classList.remove('border-transparent');
+          btn.classList.add('border-indigo-400');
+          applyTransform();
+        });
+      });
+
+      elements.snapshotBtn.addEventListener('click', () => {
+        if (!elements.video.videoWidth) {
+          showToast('Cámara no lista para capturar.');
+          return;
+        }
+        const canvas = elements.processCanvas;
+        const ctx = canvas.getContext('2d');
+        canvas.width = elements.video.videoWidth;
+        canvas.height = elements.video.videoHeight;
+        ctx.drawImage(elements.video, 0, 0, canvas.width, canvas.height);
+
+        if (state.hasImage) {
+          ctx.save();
+          ctx.globalAlpha = state.opacity;
+          const cx = canvas.width / 2 + state.x;
+          const cy = canvas.height / 2 + state.y;
+          ctx.translate(cx, cy);
+          ctx.scale(state.scale * state.flipX, state.scale * state.flipY);
+          ctx.rotate((state.rotation * Math.PI) / 180);
+          ctx.drawImage(
+            elements.overlayImage,
+            -elements.overlayImage.naturalWidth / 2,
+            -elements.overlayImage.naturalHeight / 2
+          );
+          ctx.restore();
+        }
+
+        const link = document.createElement('a');
+        link.download = `mesa-de-luz-${Date.now()}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+        showToast('Captura guardada');
+      });
+
+      window.addEventListener('DOMContentLoaded', () => {
+        initCamera();
+        applyTransform();
+      });
+    })();
+  </script>
+</body>
+</html>
